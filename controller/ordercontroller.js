@@ -6,11 +6,15 @@ const sendEmail = require('../utils/sendEmail');
 
 //create new order
 const createOrder = async (req, res) => {
+    const reservedProducts = [];
 
     try {
         const { products, address, paymentMethod = 'cod' } = req.body;
 
-        if (!Array.isArray(products) || products.length === 0 || !address || typeof address !== 'object' || paymentMethod !== 'cod') {
+        const requiredAddressFields = ['fullname', 'street', 'city', 'postalCode', 'country'];
+        const validAddress = address && typeof address === 'object' && !Array.isArray(address) &&
+            requiredAddressFields.every((field) => typeof address[field] === 'string' && address[field].trim());
+        if (!Array.isArray(products) || products.length === 0 || !validAddress || paymentMethod !== 'cod') {
             return res.status(400).json({ message: 'Invalid order data' });
         }
 
@@ -31,11 +35,20 @@ const createOrder = async (req, res) => {
 
         const orderProducts = catalogProducts.map((product) => {
             const quantity = requested.get(String(product._id));
-            if (product.stock < quantity) {
-                throw Object.assign(new Error(`Insufficient stock for ${product.name}`), { statusCode: 400 });
-            }
             return { product: product._id, quantity, price: product.price };
         });
+
+        for (const item of orderProducts) {
+            const result = await Product.updateOne(
+                { _id: item.product, stock: { $gte: item.quantity } },
+                { $inc: { stock: -item.quantity } }
+            );
+            if (result.modifiedCount !== 1) {
+                throw Object.assign(new Error('Insufficient stock for one or more products'), { statusCode: 409 });
+            }
+            reservedProducts.push(item);
+        }
+
         const calculatedTotal = orderProducts.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
         const order = new Order({
@@ -47,6 +60,8 @@ const createOrder = async (req, res) => {
         });
 
         await order.save();
+        // Stock is now committed to this order. Do not restore it if email delivery fails.
+        reservedProducts.length = 0;
 
         const message = `Hello ${req.user.name},
 
@@ -72,7 +87,12 @@ The ShopNest Team
 Happy Shopping!
 `;
 
-        await sendEmail(req.user.email, `ShopNest order confirmation — ${order._id}`, message);
+        try {
+            await sendEmail(req.user.email, `ShopNest order confirmation — ${order._id}`, message);
+        } catch (emailError) {
+            // The order is already saved; do not report it as failed and invite a duplicate order.
+            console.error('Order confirmation email failed:', emailError.message);
+        }
 
         res.status(201).json({
             message: 'Order created successfully',
@@ -80,7 +100,19 @@ Happy Shopping!
         });
 
     } catch (error) {
-        if (error.statusCode === 400) {
+        if (reservedProducts.length) {
+            try {
+                await Promise.all(reservedProducts.map((item) =>
+                    Product.updateOne({ _id: item.product }, { $inc: { stock: item.quantity } })
+                ));
+            } catch (rollbackError) {
+                console.error('Could not restore reserved stock:', rollbackError.message);
+            }
+        }
+        if (error.statusCode) {
+            return res.status(error.statusCode).json({ message: error.message });
+        }
+        if (error.name === 'ValidationError') {
             return res.status(400).json({ message: error.message });
         }
         res.status(500).json({
@@ -120,7 +152,9 @@ const updateOrderStatus = async (req, res) => {
             return res.status(400).json({ message: `Status must be one of: ${allowedStatuses.join(', ')}` });
         }
 
-        const order = await Order.findByIdAndUpdate(req.params.id, { status }, { new: true, runValidators: true });
+        const update = { status };
+        if (status === 'delivered') update.paymentStatus = 'paid';
+        const order = await Order.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true });
         if (!order) return res.status(404).json({ message: 'Order not found' });
         return res.json(order);
     } catch (error) {

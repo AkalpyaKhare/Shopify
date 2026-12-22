@@ -6,7 +6,6 @@ const connectDB = require("./config/db");
 const userRoutes = require("./routes/authRoutes");
 
 dotenv.config();
-connectDB();
 
 const app = express();
 
@@ -22,12 +21,23 @@ app.use('/api/auth', userRoutes);
 app.use('/api/products', require('./routes/productRoutes'));
 app.use('/api/orders',require('./routes/orderRoutes'));
 app.use('/api/payments', require('./routes/paymentRoutes'));
+app.use('/api/analytics', require('./routes/analyticsRoutes'));
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
-});
+const startServer = async () => {
+    try {
+        await connectDB();
+        app.listen(PORT, () => {
+            console.log(`Server is running on port ${PORT}`);
+        });
+    } catch (error) {
+        console.error('Server startup failed:', error.message);
+        process.exitCode = 1;
+    }
+};
+
+startServer();
 
 
 

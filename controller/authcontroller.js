@@ -20,7 +20,13 @@ const generateOTP = () => {
 
 // Register a new user
 const registerUser = async (req, res) => {
-    const { name, email, password } = req.body;
+    const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = req.body.password;
+
+    if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' || password.length < 8) {
+        return res.status(400).json({ message: 'Name, valid email, and a password of at least 8 characters are required' });
+    }
 
     try {
         const existingUser = await User.findOne({ email });
@@ -62,11 +68,12 @@ const registerUser = async (req, res) => {
             This OTP expires in 5 minutes.
         `;
 
-        await sendEmail(
-            email,
-            'ShopNest - OTP Verification',
-            message
-        );
+        try {
+            await sendEmail(email, 'ShopNest - OTP Verification', message);
+        } catch (emailError) {
+            await User.deleteOne({ _id: user._id });
+            return res.status(503).json({ message: 'Could not send verification email. Please try again.' });
+        }
 
         return res.status(201).json({
             message: 'Registration successful. Please verify your email.'
@@ -74,6 +81,9 @@ const registerUser = async (req, res) => {
 
     } catch (error) {
         console.error(error);
+        if (error.code === 11000) {
+            return res.status(409).json({ message: 'User already exists' });
+        }
         return res.status(500).json({
             message: 'Server error'
         });
@@ -83,7 +93,12 @@ const registerUser = async (req, res) => {
 
 // Verify OTP
 const verifyOTP = async (req, res) => {
-    const { email, otp } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const otp = typeof req.body.otp === 'string' ? req.body.otp.trim() : '';
+
+    if (!email || !/^\d{6}$/.test(otp)) {
+        return res.status(400).json({ message: 'A valid email and 6-digit OTP are required' });
+    }
 
     try {
         const user = await User.findOne({ email });
@@ -153,7 +168,12 @@ const verifyOTP = async (req, res) => {
 
 // Login user
 const loginUser = async (req, res) => {
-    const { email, password } = req.body;
+    const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+
+    if (!email || !password) {
+        return res.status(400).json({ message: 'Email and password are required' });
+    }
 
     try {
         const user = await User.findOne({ email });
